@@ -194,6 +194,14 @@ final class StashTests {
         #expect(store.items.isEmpty)
     }
 
+    // MARK: Labels
+
+    @Test func countsUseSingularForOne() {
+        #expect(counted(1, "line") == "1 line")
+        #expect(counted(0, "line") == "0 lines")
+        #expect(counted(2, "character") == "2 characters")
+    }
+
     // MARK: Hotkey
 
     @Test func hotKeyAlreadyTakenFailsCleanly() throws {
