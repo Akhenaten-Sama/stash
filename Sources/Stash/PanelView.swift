@@ -81,7 +81,7 @@ struct PanelView: View {
 
     private func footer(count: Int) -> some View {
         HStack(spacing: 14) {
-            Text("\(count) item\(count == 1 ? "" : "s")")
+            Text(counted(count, "item"))
             Spacer()
             hint("↵", "Paste")
             hint("⇧↵", "Plain")
@@ -258,7 +258,8 @@ struct PreviewPane: View {
             switch item.kind {
             case .text:
                 let text = item.text ?? ""
-                row("Size", "\(text.count.formatted()) characters · \(text.split(whereSeparator: \.isNewline).count.formatted()) lines")
+                let lines = text.split(whereSeparator: \.isNewline).count
+                row("Size", "\(counted(text.count, "character")) · \(counted(lines, "line"))")
             case .image:
                 if let rep = store.image(for: item)?.representations.first {
                     row("Size", "\(rep.pixelsWide) × \(rep.pixelsHigh) px")
@@ -291,6 +292,11 @@ struct PreviewPane: View {
 }
 
 // MARK: - Helpers
+
+/// "1 line", "2 lines"
+func counted(_ n: Int, _ noun: String) -> String {
+    "\(n.formatted()) \(noun)\(n == 1 ? "" : "s")"
+}
 
 @MainActor
 enum AppIcons {
