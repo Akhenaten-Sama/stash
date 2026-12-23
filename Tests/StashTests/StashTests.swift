@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CryptoKit
 import Foundation
 import Security
@@ -191,6 +192,15 @@ final class StashTests {
         pasteboard.setString("", forType: .init("org.nspasteboard.ConcealedType"))
         monitor.poll()
         #expect(store.items.isEmpty)
+    }
+
+    // MARK: Hotkey
+
+    @Test func hotKeyAlreadyTakenFailsCleanly() throws {
+        let mods = cmdKey | optionKey | controlKey | shiftKey
+        let first = try #require(HotKey(keyCode: kVK_F19, modifiers: mods) {})
+        #expect(HotKey(keyCode: kVK_F19, modifiers: mods) {} == nil)
+        withExtendedLifetime(first) {}
     }
 
     // MARK: Keychain
