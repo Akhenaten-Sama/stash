@@ -28,10 +28,7 @@ final class HotKey {
         let id = EventHotKeyID(signature: OSType(0x5354_4153), id: 1) // 'STAS'
         let regStatus = RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), id,
                                             GetApplicationEventTarget(), 0, &hotKeyRef)
-        guard regStatus == noErr else {
-            if let handlerRef { RemoveEventHandler(handlerRef) }
-            return nil
-        }
+        guard regStatus == noErr else { return nil } // deinit still runs and removes the handler
     }
 
     deinit {
