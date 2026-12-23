@@ -5,6 +5,7 @@ let package = Package(
     name: "Stash",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Stash", path: "Sources/Stash")
+        .executableTarget(name: "Stash", path: "Sources/Stash"),
+        .testTarget(name: "StashTests", dependencies: ["Stash"], path: "Tests/StashTests")
     ]
 )
