@@ -21,12 +21,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var panel: PanelController!
     private var statusItem: NSStatusItem!
     private var hotKey: HotKey?
+    private var sigterm: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panel = PanelController(store: store) { [weak self] item, paste in
             self?.use(item, paste: paste)
         }
         monitor.start()
+        quitCleanlyOnSIGTERM()
         setUpStatusItem()
 
         // ⌥⌘V opens the history panel.
@@ -42,6 +44,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(true, forKey: "askedAccessibility")
             Paster.requestAccessibility()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.flush()
+    }
+
+    /// `pkill Stash` (used by build.sh --install) should save pending changes too.
+    private func quitCleanlyOnSIGTERM() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        source.resume()
+        sigterm = source
     }
 
     private func use(_ item: ClipItem, paste: Bool) {
@@ -87,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(open)
         menu.addItem(.separator())
 
+        if store.isLocked {
+            menu.addItem(NSMenuItem(title: "History Locked – New Clips Won't Be Saved", action: nil, keyEquivalent: ""))
+        }
         let pause = item("Pause Capturing", #selector(togglePause))
         pause.state = monitor.isPaused ? .on : .off
         menu.addItem(pause)
@@ -151,8 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showDataFolder() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        NSWorkspace.shared.open(support.appendingPathComponent("Stash"))
+        NSWorkspace.shared.open(ClipStore.defaultDirectory)
     }
 
     @objc private func quit() { NSApp.terminate(nil) }

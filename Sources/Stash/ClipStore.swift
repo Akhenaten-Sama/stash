@@ -19,6 +19,19 @@ struct ClipItem: Codable, Identifiable, Equatable {
     var pinned: Bool
     /// Content fingerprint used to de-duplicate.
     var fingerprint: String
+    /// Formatted versions of a text clip, when the source app provided them.
+    var rtf: Data? = nil
+    var html: Data? = nil
+
+    var hasFormatting: Bool { rtf != nil || html != nil }
+
+    /// The same clip without formatting.
+    var plain: ClipItem {
+        var copy = self
+        copy.rtf = nil
+        copy.html = nil
+        return copy
+    }
 
     /// One-line label for the list.
     var title: String {
@@ -53,15 +66,37 @@ final class ClipStore: ObservableObject {
     private let dir: URL
     private let imagesDir: URL
     private let dbURL: URL
+    /// Unencrypted history written by Stash 1.0; migrated on launch.
+    private let legacyURL: URL
+    /// Nil when history can't be opened safely. Nothing is written to disk then.
+    private var vault: Vault?
+    private let saveQueue = DispatchQueue(label: "dev.local.stash.save", qos: .utility)
+    private var saveScheduled = false
     private let imageCache = NSCache<NSString, NSImage>()
 
-    init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        dir = support.appendingPathComponent("Stash", isDirectory: true)
+    /// True when existing history couldn't be opened, so new clips live in memory only.
+    var isLocked: Bool { vault == nil }
+
+    nonisolated static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Stash", isDirectory: true)
+    }
+
+    init(directory: URL = ClipStore.defaultDirectory,
+         key: () throws -> SymmetricKey = { try KeychainKey.loadOrCreate() }) {
+        dir = directory
         imagesDir = dir.appendingPathComponent("images", isDirectory: true)
-        dbURL = dir.appendingPathComponent("history.json")
+        dbURL = dir.appendingPathComponent("history.enc")
+        legacyURL = dir.appendingPathComponent("history.json")
         try? FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
-        load()
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        do {
+            vault = Vault(key: try key())
+            try load()
+        } catch {
+            vault = nil
+            NSLog("Stash: history unavailable, keeping new clips in memory only: \(error)")
+        }
     }
 
     // MARK: - Mutations
@@ -73,13 +108,16 @@ final class ClipStore: ObservableObject {
             existing.createdAt = newItem.createdAt
             existing.sourceApp = newItem.sourceApp ?? existing.sourceApp
             existing.sourceBundleID = newItem.sourceBundleID ?? existing.sourceBundleID
+            existing.rtf = newItem.rtf
+            existing.html = newItem.html
             items.insert(existing, at: 0)
         } else {
             var item = newItem
             if let imageData {
-                let name = "\(item.id.uuidString).png"
+                guard let vault else { return }
+                let name = "\(item.id.uuidString).enc"
                 do {
-                    try imageData.write(to: imagesDir.appendingPathComponent(name), options: .atomic)
+                    try vault.seal(imageData).write(to: imagesDir.appendingPathComponent(name), options: .atomic)
                     item.imageFile = name
                 } catch {
                     NSLog("Stash: failed to save image: \(error)")
@@ -125,14 +163,17 @@ final class ClipStore: ObservableObject {
 
     // MARK: - Images
 
-    func imageURL(for item: ClipItem) -> URL? {
-        item.imageFile.map { imagesDir.appendingPathComponent($0) }
+    /// Decrypted PNG data for an image clip.
+    func imageData(for item: ClipItem) -> Data? {
+        guard let name = item.imageFile,
+              let raw = try? Data(contentsOf: imagesDir.appendingPathComponent(name)) else { return nil }
+        return name.hasSuffix(".png") ? raw : try? vault?.open(raw) // .png: not migrated yet
     }
 
     func image(for item: ClipItem) -> NSImage? {
         guard let name = item.imageFile else { return nil }
         if let cached = imageCache.object(forKey: name as NSString) { return cached }
-        guard let img = NSImage(contentsOf: imagesDir.appendingPathComponent(name)) else { return nil }
+        guard let img = imageData(for: item).flatMap(NSImage.init(data:)) else { return nil }
         imageCache.setObject(img, forKey: name as NSString)
         return img
     }
@@ -157,17 +198,101 @@ final class ClipStore: ObservableObject {
         }
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: dbURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        items = (try? decoder.decode([ClipItem].self, from: data)) ?? []
+    /// Throws when history exists but can't be read or set aside, so it is never overwritten.
+    private func load() throws {
+        guard let vault else { return }
+        if FileManager.default.fileExists(atPath: dbURL.path) {
+            let data = try Data(contentsOf: dbURL)
+            do {
+                items = try Self.decode(vault.open(data))
+            } catch {
+                try setAside(dbURL, reason: error)
+            }
+        }
+        try migrateLegacy(vault)
     }
 
+    /// Encrypts history and images left by Stash 1.0. Originals go only once the encrypted copy is on disk.
+    private func migrateLegacy(_ vault: Vault) throws {
+        let fm = FileManager.default
+        var merged = items
+        let hasLegacy = fm.fileExists(atPath: legacyURL.path)
+        if hasLegacy {
+            let data = try Data(contentsOf: legacyURL)
+            do {
+                let known = Set(items.map(\.fingerprint))
+                let old = try Self.decode(data).filter { !known.contains($0.fingerprint) }
+                merged += old
+                if !items.isEmpty { merged.sort { $0.createdAt > $1.createdAt } }
+            } catch {
+                try setAside(legacyURL, reason: error)
+            }
+        }
+
+        var plainImages: [URL] = []
+        for i in merged.indices {
+            guard let name = merged[i].imageFile, name.hasSuffix(".png") else { continue }
+            let source = imagesDir.appendingPathComponent(name)
+            guard let png = try? Data(contentsOf: source) else { continue }
+            let newName = (name as NSString).deletingPathExtension + ".enc"
+            try vault.seal(png).write(to: imagesDir.appendingPathComponent(newName), options: .atomic)
+            merged[i].imageFile = newName
+            plainImages.append(source)
+        }
+
+        guard hasLegacy || !plainImages.isEmpty else { return }
+        try Self.write(merged, to: dbURL, vault: vault)
+        items = merged
+        if fm.fileExists(atPath: legacyURL.path) { try fm.removeItem(at: legacyURL) }
+        for url in plainImages { try? fm.removeItem(at: url) }
+    }
+
+    /// Renames an unreadable file so the next save can't overwrite it.
+    private func setAside(_ url: URL, reason: Error) throws {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let name = "history.unreadable-\(stamp)-\(UUID().uuidString.prefix(4)).\(url.pathExtension)"
+        try FileManager.default.moveItem(at: url, to: dir.appendingPathComponent(name))
+        NSLog("Stash: could not read \(url.lastPathComponent), kept it as \(name): \(reason)")
+    }
+
+    /// Saves shortly, off the main thread. Changes made in the meantime share one write.
     private func save() {
+        guard vault != nil, !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated { self?.writeIfScheduled() }
+        }
+    }
+
+    private func writeIfScheduled() {
+        guard saveScheduled, let vault else { return }
+        saveScheduled = false
+        let snapshot = items
+        let url = dbURL
+        saveQueue.async {
+            do {
+                try Self.write(snapshot, to: url, vault: vault)
+            } catch {
+                NSLog("Stash: failed to save history: \(error)")
+            }
+        }
+    }
+
+    /// Writes pending changes and waits for them to reach disk. Call before quitting.
+    func flush() {
+        writeIfScheduled()
+        saveQueue.sync {}
+    }
+
+    private nonisolated static func write(_ items: [ClipItem], to url: URL, vault: Vault) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(items) else { return }
-        try? data.write(to: dbURL, options: .atomic)
+        try vault.seal(encoder.encode(items)).write(to: url, options: .atomic)
+    }
+
+    private nonisolated static func decode(_ data: Data) throws -> [ClipItem] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode([ClipItem].self, from: data)
     }
 }

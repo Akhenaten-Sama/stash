@@ -52,6 +52,9 @@ struct PanelView: View {
                             .onTapGesture { model.selection = item.id }
                             .contextMenu {
                                 Button("Paste") { onPick(item, true) }
+                                if item.hasFormatting {
+                                    Button("Paste as Plain Text") { onPick(item.plain, true) }
+                                }
                                 Button("Copy") { onPick(item, false) }
                                 Button(item.pinned ? "Unpin" : "Pin") { store.togglePin(item.id) }
                                 Divider()
@@ -81,6 +84,7 @@ struct PanelView: View {
             Text("\(count) item\(count == 1 ? "" : "s")")
             Spacer()
             hint("↵", "Paste")
+            hint("⇧↵", "Plain")
             hint("⌘↵", "Copy")
             hint("⌘P", "Pin")
             hint("⌘⌫", "Delete")

@@ -4,14 +4,15 @@ import ApplicationServices
 enum Paster {
     /// Put an item back on the general pasteboard.
     @MainActor
-    static func write(_ item: ClipItem, store: ClipStore) {
-        let pb = NSPasteboard.general
+    static func write(_ item: ClipItem, store: ClipStore, to pb: NSPasteboard = .general) {
         pb.clearContents()
         switch item.kind {
         case .text:
             pb.setString(item.text ?? "", forType: .string)
+            if let rtf = item.rtf { pb.setData(rtf, forType: .rtf) }
+            if let html = item.html { pb.setData(html, forType: .html) }
         case .image:
-            if let url = store.imageURL(for: item), let data = try? Data(contentsOf: url) {
+            if let data = store.imageData(for: item) {
                 pb.setData(data, forType: .png)
                 if let tiff = NSImage(data: data)?.tiffRepresentation {
                     pb.setData(tiff, forType: .tiff)
