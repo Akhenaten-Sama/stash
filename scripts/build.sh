@@ -10,6 +10,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build -c release --arch arm64 --show-bin-path)/Stash" "$APP/Contents/MacOS/Stash"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/Stash.icns "$APP/Contents/Resources/Stash.icns"
 
 # Sign with a stable identity so the Accessibility permission survives rebuilds.
 # Override with STASH_SIGN_IDENTITY="..." ; falls back to ad-hoc ("-").
