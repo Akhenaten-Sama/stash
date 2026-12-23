@@ -186,7 +186,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         case 126: // up
             model.move(-1); return true
         case 36, 76: // return, keypad enter
-            if let item = model.selectedItem { pick(item, paste: !cmd) }
+            let shift = event.modifierFlags.contains(.shift) // ⇧ drops formatting
+            if let item = model.selectedItem { pick(shift ? item.plain : item, paste: !cmd) }
             return true
         case 51 where cmd: // ⌘⌫
             model.deleteSelected(); return true

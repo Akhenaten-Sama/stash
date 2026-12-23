@@ -3,7 +3,7 @@ import AppKit
 /// Polls the general pasteboard and records new content into the store.
 @MainActor
 final class ClipboardMonitor {
-    private let pasteboard = NSPasteboard.general
+    private let pasteboard: NSPasteboard
     private let store: ClipStore
     private var lastChangeCount: Int
     private var timer: Timer?
@@ -38,8 +38,12 @@ final class ClipboardMonitor {
     private let maxImageBytes = 25 * 1024 * 1024
     private let maxTextLength = 2_000_000
 
-    init(store: ClipStore) {
+    /// Formatting larger than this is dropped; the plain text is still kept.
+    private let maxFormattingBytes = 1024 * 1024
+
+    init(store: ClipStore, pasteboard: NSPasteboard = .general) {
         self.store = store
+        self.pasteboard = pasteboard
         self.lastChangeCount = pasteboard.changeCount
     }
 
@@ -55,7 +59,7 @@ final class ClipboardMonitor {
         lastChangeCount = pasteboard.changeCount
     }
 
-    private func poll() {
+    func poll() {
         let count = pasteboard.changeCount
         guard count != lastChangeCount else { return }
         lastChangeCount = count
@@ -93,6 +97,8 @@ final class ClipboardMonitor {
            string.count <= maxTextLength {
             var item = makeItem(.text, fingerprint: "text:" + sha256(Data(string.utf8)))
             item.text = string
+            item.rtf = formatting(.rtf)
+            item.html = formatting(.html)
             store.add(item)
             return
         }
@@ -104,6 +110,11 @@ final class ClipboardMonitor {
             let item = makeItem(.image, fingerprint: "img:" + sha256(png))
             store.add(item, imageData: png)
         }
+    }
+
+    private func formatting(_ type: NSPasteboard.PasteboardType) -> Data? {
+        guard let data = pasteboard.data(forType: type), !data.isEmpty, data.count <= maxFormattingBytes else { return nil }
+        return data
     }
 
     private static func pngData(from data: Data) -> Data? {
